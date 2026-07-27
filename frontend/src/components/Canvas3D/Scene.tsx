@@ -10,6 +10,7 @@ interface SceneObject {
   type: string
   color: string
   position: number[]
+  rotation?: number[]
   radius?: number
   height?: number
   width?: number
@@ -18,13 +19,17 @@ interface SceneObject {
   scale?: number[]
   profile?: number[][]
   segments?: number
+  material?: { color?: string; metalness?: number; roughness?: number; opacity?: number; emissive?: string; emissiveIntensity?: number }
 }
 
 interface SceneProps {
   objects: SceneObject[]
+  selectedName?: string | null
+  hiddenNames?: Set<string>
+  onSelect?: (name: string) => void
 }
 
-function Object3D({ obj }: { obj: SceneObject }) {
+function Object3D({ obj, selected, onSelect }: { obj: SceneObject; selected: boolean; onSelect?: (name: string) => void }) {
   const position: [number, number, number] = [
     obj.position[0] || 0,
     obj.position[1] || 0,
@@ -36,16 +41,25 @@ function Object3D({ obj }: { obj: SceneObject }) {
     obj.scale?.[1] || 1,
     obj.scale?.[2] || 1,
   ]
+  const rotation: [number, number, number] = [
+    obj.rotation?.[0] || 0,
+    obj.rotation?.[1] || 0,
+    obj.rotation?.[2] || 0,
+  ]
 
   const geometry = createGeometry(obj)
 
   return (
-    <mesh position={position} scale={scale} castShadow receiveShadow>
+    <mesh position={position} rotation={rotation} scale={scale} castShadow receiveShadow onClick={(event) => { event.stopPropagation(); onSelect?.(obj.name) }}>
       <primitive object={geometry} attach="geometry" />
       <meshStandardMaterial
-        color={obj.color || '#CCCCCC'}
-        metalness={0.05}
-        roughness={0.9}
+        color={obj.material?.color || obj.color || '#CCCCCC'}
+        metalness={obj.material?.metalness ?? 0.05}
+        roughness={obj.material?.roughness ?? 0.9}
+        opacity={obj.material?.opacity ?? 1}
+        transparent={(obj.material?.opacity ?? 1) < 1}
+        emissive={selected ? '#2c9dcb' : (obj.material?.emissive || '#000000')}
+        emissiveIntensity={selected ? 0.28 : (obj.material?.emissiveIntensity ?? 0)}
       />
     </mesh>
   )
@@ -75,6 +89,9 @@ function createGeometry(obj: SceneObject): THREE.BufferGeometry {
     case 'cylinder':
       return new THREE.CylinderGeometry(r, r, h, segments)
 
+    case 'cone':
+      return new THREE.ConeGeometry(r, h, segments)
+
     case 'box':
       return new THREE.BoxGeometry(
         obj.width || 1,
@@ -100,11 +117,11 @@ function createGeometry(obj: SceneObject): THREE.BufferGeometry {
   }
 }
 
-export default function Scene({ objects }: SceneProps) {
+export default function Scene({ objects, selectedName, hiddenNames, onSelect }: SceneProps) {
   return (
     <group>
-      {objects.map((obj, index) => (
-        <Object3D key={obj.name || index} obj={obj} />
+      {objects.filter(obj => !hiddenNames?.has(obj.name)).map((obj, index) => (
+        <Object3D key={obj.name || index} obj={obj} selected={selectedName === obj.name} onSelect={onSelect} />
       ))}
     </group>
   )

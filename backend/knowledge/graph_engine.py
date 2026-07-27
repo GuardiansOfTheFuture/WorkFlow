@@ -446,6 +446,14 @@ class KnowledgeGraph:
             "colors": colors[:3] if colors else ["#FFFFFF"],
             "keywords": keywords,
             "main_object": main_object,
+            "category": next(
+                (
+                    node.get("category")
+                    for node in self.nodes.values()
+                    if node.get("name") == main_object
+                ),
+                None,
+            ),
         }
 
     def stats(self) -> dict:

@@ -7,29 +7,35 @@ from datetime import datetime
 
 from app.agents.llm_client import llm_json
 from knowledge.graph_engine import get_knowledge_graph
+from app.memory.context_edit import apply_contextual_edit
 
 # 合并 Prompt：一次调用完成意图解析 + 模型规划
-COMBINED_PROMPT = """分析用户的 3D 需求并规划建模方案，返回 JSON。
+COMBINED_PROMPT = """你是参数化 3D 建模规划器。分析需求并返回严格 JSON，不要 Markdown。
 
 用户输入: {user_input}
 
-可用部件：
-- 身体: head(球), body(球), left_arm(柱), right_arm(柱), left_leg(柱), right_leg(柱)
-- 面部: left_eye(球), right_eye(球), nose(球)
-- 配件: bell(球), hat(柱), tail(球), left_wing(盒), right_wing(盒), glasses(环), whiskers(柱)
-- 场景: ground(盒), base(盒)
-- 通用: main_body(球)
+当前项目上下文（仅在用户要求修改已有模型时使用；不要重建与之无关的对象）：
+{conversation_context}
+
+分类只能是 character / vehicle / building / food / scene / object / data_viz。
+可直接规划基础几何体 objects。每个对象必须包含唯一 name、type、position、color；
+type 只能是 sphere/ellipsoid/capsule/cylinder/cone/box/torus/lathe；尺寸范围 0.01~5；
+position 每轴范围 -5~5，rotation 使用弧度。模型底部应接近 y=0，部件不能全部重叠。
 
 返回严格 JSON（不要其他文字）:
 {{
     "object": "对象名称",
-    "type": "character / object / scene / data_viz",
+    "type": "上述分类之一",
     "style": "3D卡通 / 写实 / 像素风 / 极简",
     "color_hint": "hex颜色 或 null",
     "features": ["特征列表"],
     "complexity": "simple / medium / complex",
-    "parts": ["部件1", "部件2"],
-    "color_scheme": {{"主色": "#hex", "辅色": "#hex"}}
+    "parts": ["语义部件名"],
+    "color_scheme": {{"主色": "#hex", "辅色": "#hex", "强调色": "#hex"}},
+    "objects": [
+      {{"name":"唯一英文名", "type":"box", "position":[0,0.5,0],
+        "rotation":[0,0,0], "width":1, "height":1, "depth":1, "color":"#3366CC"}}
+    ]
 }}"""
 
 
@@ -40,6 +46,37 @@ async def parse_intent(state: dict) -> dict:
     策略：知识图谱 → LLM 精化 → 规则兜底
     """
     user_input = state["user_input"]
+    conversation_context = state.get("conversation_context", {})
+
+    edited_model = apply_contextual_edit(
+        user_input,
+        state.get("client_model_data") or conversation_context.get("current_model"),
+        state.get("selected_object") or conversation_context.get("selected_object"),
+    )
+    if edited_model:
+        previous_intent = conversation_context.get("previous_intent") or {}
+        intent = {
+            "object": edited_model.get("metadata", {}).get("object_name", "当前模型"),
+            "type": previous_intent.get("type", "object"),
+            "style": edited_model.get("metadata", {}).get("style", "3D卡通"),
+            "color_hint": None,
+            "features": ["连续编辑"],
+            "complexity": "medium",
+        }
+        return {
+            "intent": intent,
+            "model_plan": {
+                "method": "contextual_edit",
+                "parts": [],
+                "objects": edited_model.get("objects", []),
+                "object_name": intent["object"],
+                "style": intent["style"],
+                "color_scheme": {},
+            },
+            "execution_log": [{
+                "node": "intent_parser", "timestamp": datetime.now().isoformat(), "source": "contextual_edit",
+            }],
+        }
 
     # ========== Step 1: 知识图谱检索 ==========
     kg = get_knowledge_graph()
@@ -48,6 +85,7 @@ async def parse_intent(state: dict) -> dict:
     kg_parts = kg_result.get("parts", [])
     kg_colors = kg_result.get("colors", [])
     kg_main = kg_result.get("main_object")
+    kg_category = kg_result.get("category")
     kg_keywords = kg_result.get("keywords", [])
 
     # ========== Step 2: LLM 精化（如果有 API Key）==========
@@ -56,7 +94,10 @@ async def parse_intent(state: dict) -> dict:
     if kg_main:
         kg_context = f"\n知识图谱已识别：主体对象=\"{kg_main}\"，参考部件={kg_parts[:8]}，参考颜色={kg_colors}"
 
-    prompt = COMBINED_PROMPT.replace("{user_input}", user_input) + kg_context
+    prompt = COMBINED_PROMPT.format(
+        user_input=user_input,
+        conversation_context=_format_context(conversation_context),
+    ) + kg_context
     result = await llm_json(prompt, temperature=0.1)
 
     if result and "object" in result:
@@ -75,9 +116,10 @@ async def parse_intent(state: dict) -> dict:
         else:
             merged_parts = llm_parts if llm_parts else ["main_body"]
 
+        inferred_type = _validate_type(result.get("type"), kg_category)
         intent = {
             "object": result.get("object", kg_main or user_input[:20]),
-            "type": _validate_type(result.get("type", "object")),
+            "type": inferred_type,
             "style": result.get("style", "3D卡通"),
             "color_hint": result.get("color_hint") or (kg_colors[0] if kg_colors else None),
             "features": result.get("features", []),
@@ -92,12 +134,14 @@ async def parse_intent(state: dict) -> dict:
             "style": intent["style"],
             "color_hint": intent["color_hint"],
             "complexity": intent["complexity"],
+            "objects": result.get("objects", []),
         }
         source = "llm+kg"
     else:
         # LLM 失败：纯知识图谱 + 规则
         intent = _rule_based_parse(user_input)
         intent["object"] = kg_main or intent["object"]
+        intent["type"] = _validate_type(kg_category, intent["type"])
 
         model_plan = {
             "method": "parametric",
@@ -124,6 +168,17 @@ async def parse_intent(state: dict) -> dict:
     }
 
 
+def _format_context(context: dict) -> str:
+    if not context:
+        return "无：这是一次新建模型请求。"
+    model = context.get("current_model") or {}
+    return (
+        f"版本={context.get('revision', 0)}；对象={model.get('object_name')}；"
+        f"选中部件={context.get('selected_object')}；部件={model.get('parts', [])}；"
+        f"最近请求={context.get('recent_messages', [])[-2:]}"
+    )
+
+
 async def plan_model(state: dict) -> dict:
     """
     模型规划节点（跳过，已在意图解析中完成）
@@ -138,9 +193,12 @@ async def plan_model(state: dict) -> dict:
     }
 
 
-def _validate_type(t: str) -> str:
-    valid = ["character", "object", "scene", "data_viz"]
-    return t if t in valid else "object"
+def _validate_type(t: str | None, fallback: str | None = None) -> str:
+    valid = {"character", "animal", "vehicle", "building", "food", "scene", "object", "data_viz"}
+    value = t if t in valid else fallback
+    if value == "animal":
+        return "character"
+    return value if value in valid else "object"
 
 
 def _rule_based_parse(user_input: str) -> dict:
@@ -148,6 +206,12 @@ def _rule_based_parse(user_input: str) -> dict:
     obj_type = "object"
     if any(k in lower for k in ["人", "角色", "卡通", "机器人", "小人"]):
         obj_type = "character"
+    elif any(k in lower for k in ["车", "飞机", "火箭", "轮船", "自行车"]):
+        obj_type = "vehicle"
+    elif any(k in lower for k in ["房", "楼", "塔", "建筑", "城堡"]):
+        obj_type = "building"
+    elif any(k in lower for k in ["蛋糕", "披萨", "面包", "食物"]):
+        obj_type = "food"
     elif any(k in lower for k in ["场景", "环境", "世界"]):
         obj_type = "scene"
 
@@ -178,6 +242,9 @@ def _template_plan(intent: dict) -> dict:
         "object": ["main_body"],
         "scene": ["ground"],
         "data_viz": ["base"],
+        "vehicle": ["chassis", "cabin", "hood", "trunk", "wheel", "headlight", "taillight"],
+        "building": ["foundation", "wall", "roof", "door", "window_box"],
+        "food": ["cake_layer", "frosting", "candle", "cherry_top"],
     }.get(obj_type, ["main_body"])
 
     for feat in intent.get("features", []):

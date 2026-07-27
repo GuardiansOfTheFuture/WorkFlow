@@ -13,6 +13,11 @@ class SceneState(TypedDict):
     # 用户输入
     user_input: str
     user_id: str
+    conversation_id: str
+    conversation_context: Optional[dict]
+    selected_object: Optional[str]
+    client_model_data: Optional[dict]
+    generation_mode: str
 
     # 节点输出（累积，不覆盖）
     node_outputs: Annotated[list[dict], operator.add]

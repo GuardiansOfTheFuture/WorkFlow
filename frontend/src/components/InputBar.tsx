@@ -1,97 +1,25 @@
-/**
- * 自然语言输入框组件
- */
-
 import { useState } from 'react'
 
-interface InputBarProps {
-  onGenerate: (prompt: string) => void
-  loading: boolean
-}
+interface InputBarProps { onGenerate: (prompt: string) => void; loading: boolean; mode: 'draft' | 'studio'; onModeChange: (mode: 'draft' | 'studio') => void }
 
-export default function InputBar({ onGenerate, loading }: InputBarProps) {
+export default function InputBar({ onGenerate, loading, mode, onModeChange }: InputBarProps) {
   const [prompt, setPrompt] = useState('')
-
-  const handleSubmit = () => {
-    if (prompt.trim() && !loading) {
-      onGenerate(prompt.trim())
-    }
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleSubmit()
-    }
-  }
-
-  const presets = [
-    '做一个哆啦A梦3D小人',
-    '生成一个红色的球',
-    '做一个可爱的机器人',
-    '创建一个太阳系模型',
-  ]
-
-  return (
-    <div style={{ padding: '16px', background: '#16213e', borderRadius: '12px' }}>
-      {/* 预设标签 */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
-        {presets.map((p) => (
-          <button
-            key={p}
-            onClick={() => setPrompt(p)}
-            style={{
-              padding: '4px 12px',
-              background: '#0f3460',
-              border: '1px solid #444',
-              borderRadius: '16px',
-              color: '#aaa',
-              fontSize: '12px',
-              cursor: 'pointer',
-            }}
-          >
-            {p}
-          </button>
-        ))}
-      </div>
-
-      {/* 输入框 */}
-      <div style={{ display: 'flex', gap: '8px' }}>
-        <input
-          type="text"
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="描述你想要的 3D 模型，例如：做一个哆啦A梦3D小人"
-          disabled={loading}
-          style={{
-            flex: 1,
-            padding: '12px 16px',
-            background: '#0d0d1a',
-            border: '1px solid #444',
-            borderRadius: '8px',
-            color: '#eee',
-            fontSize: '14px',
-            outline: 'none',
-          }}
-        />
-        <button
-          onClick={handleSubmit}
-          disabled={loading || !prompt.trim()}
-          style={{
-            padding: '12px 24px',
-            background: loading ? '#555' : '#e94560',
-            border: 'none',
-            borderRadius: '8px',
-            color: '#fff',
-            fontSize: '14px',
-            fontWeight: 'bold',
-            cursor: loading ? 'not-allowed' : 'pointer',
-          }}
-        >
-          {loading ? '生成中...' : '生成'}
-        </button>
-      </div>
+  const submit = () => { if (prompt.trim() && !loading) onGenerate(prompt.trim()) }
+  const presets = ['流线型火星探测车', '漂浮的未来城市', '机械蜂鸟', '极简月球基地']
+  return <div className="input-module">
+    <div className="preset-row">
+      <span>QUICK SEEDS</span>
+      {presets.map(p => <button key={p} onClick={() => setPrompt(p)}>{p}</button>)}
+      <div className="quality-switch"><button className={mode === 'draft' ? 'active' : ''} onClick={() => onModeChange('draft')}>DRAFT 草模</button><button className={mode === 'studio' ? 'active' : ''} onClick={() => onModeChange('studio')}>STUDIO 高保真</button></div>
     </div>
-  )
+    <div className="prompt-row">
+      <span className="prompt-caret">›</span>
+      <input value={prompt} onChange={e => setPrompt(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter') submit() }}
+        placeholder="继续描述：例如“把刚才那个车头降低一点”..." disabled={loading} aria-label="3D 模型描述" />
+      <button className="generate-button" onClick={submit} disabled={loading || !prompt.trim()}>
+        <span>{loading ? 'SYNTHESIZING' : mode === 'studio' ? 'GENERATE PBR ASSET' : 'INITIATE FORGE'}</span><i>↗</i>
+      </button>
+    </div>
+  </div>
 }

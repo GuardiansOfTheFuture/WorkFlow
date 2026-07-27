@@ -4,6 +4,8 @@
 """
 
 from datetime import datetime
+import re
+from app.generators.asset_provider import high_fidelity_provider
 
 
 # ========== 几何体类型 ==========
@@ -594,8 +596,54 @@ async def generate_model(state: dict) -> dict:
     color_hint = model_plan.get("color_hint")
     color_scheme = model_plan.get("color_scheme", {})
     obj_type = intent.get("type", "object")
+    generation_mode = state.get("generation_mode", "draft")
 
-    objects = _resolve_positions(parts, color_hint, color_scheme, obj_type)
+    asset_result = None
+    if generation_mode == "studio":
+        asset_result = await high_fidelity_provider.generate(state.get("user_input", ""), quality="studio")
+        if asset_result.asset_url:
+            model_data = {
+                "type": "asset",
+                "asset": {
+                    "url": asset_result.asset_url,
+                    "format": "glb",
+                    "provider": asset_result.provider,
+                    "pbr": True,
+                },
+                "objects": [],
+                "metadata": {
+                    "object_name": model_plan.get("object_name", "unknown"),
+                    "style": "高保真 PBR",
+                    "parts_count": 1,
+                    "generation_mode": "studio",
+                    "quality": {"score": 8, "status": "asset", "issues": [], "geometry": 8, "realism": 8},
+                },
+            }
+            return {
+                "model_data": model_data,
+                "execution_log": [{
+                    "node": "model_generator", "timestamp": datetime.now().isoformat(),
+                    "objects_count": 1, "parts": ["glb_asset"], "source": "high_fidelity_asset", "quality_score": 8,
+                }],
+            }
+
+    planned_objects = _validate_planned_objects(model_plan.get("objects", []))
+    if planned_objects:
+        # LLM 已给出明确的几何规格时，保留其构图，而不是再压回固定零件模板。
+        objects = planned_objects
+        generation_source = "llm_geometry_spec"
+    elif obj_type in {"vehicle", "building", "food"}:
+        # 没有 LLM 时也生成可辨识的成品，而非将知识库里的未知零件退化为球体。
+        objects = _structured_template_objects(obj_type, color_hint or color_scheme.get("主色"))
+        generation_source = f"{obj_type}_template"
+    else:
+        valid_parts = [part for part in parts if part in PART_DEFS]
+        objects = _resolve_positions(valid_parts or ["main_body"], color_hint, color_scheme, obj_type)
+        generation_source = "part_assembly"
+
+    quality = _assess_model_quality(objects, obj_type, generation_source)
+    if asset_result:
+        quality["issues"].append(asset_result.message)
 
     model_data = {
         "type": "scene",
@@ -604,6 +652,15 @@ async def generate_model(state: dict) -> dict:
             "object_name": model_plan.get("object_name", "unknown"),
             "style": model_plan.get("style", "3D卡通"),
             "parts_count": len(objects),
+            "quality": quality,
+            "generation_mode": "draft",
+            "requested_mode": generation_mode,
+            "asset_job": {
+                "status": asset_result.status,
+                "job_id": asset_result.job_id,
+                "provider": asset_result.provider,
+                "message": asset_result.message,
+            } if asset_result else None,
         },
     }
 
@@ -614,5 +671,105 @@ async def generate_model(state: dict) -> dict:
             "timestamp": datetime.now().isoformat(),
             "objects_count": len(objects),
             "parts": [o["name"] for o in objects],
+            "source": generation_source,
+            "quality_score": quality["score"],
         }],
     }
+
+
+def _assess_model_quality(objects: list, obj_type: str, generation_source: str = "part_assembly") -> dict:
+    """快速、确定性的完整性检查，为 UI 和后续自动重试提供依据。"""
+    issues = []
+    if not objects:
+        return {"score": 0, "status": "failed", "issues": ["没有生成任何几何对象"]}
+    positions = [tuple(obj.get("position", [0, 0, 0])) for obj in objects]
+    if len(objects) > 1 and len(set(positions)) == 1:
+        issues.append("所有部件位置重叠")
+    if any(obj.get("type") not in ALLOWED_SHAPES for obj in objects):
+        issues.append("包含不支持的几何类型")
+    if obj_type in {"vehicle", "building", "food", "character"} and len(objects) < 3:
+        issues.append(f"{obj_type} 模型部件过少")
+    geometry_score = max(0, 10 - len(issues) * 3)
+    # 基础体拼装只能代表草模完整性，不能被误认为视觉写实质量。
+    realism_score = 3 if generation_source.endswith("template") else 4 if generation_source in {"part_assembly", "llm_geometry_spec"} else 2
+    if not issues:
+        issues.append("当前为参数化草模；缺少精细网格、倒角、UV 与 PBR 纹理")
+    return {
+        "score": realism_score,
+        "geometry": geometry_score,
+        "realism": realism_score,
+        "status": "draft" if geometry_score >= 7 else "warning",
+        "issues": issues,
+    }
+
+
+ALLOWED_SHAPES = {"sphere", "ellipsoid", "capsule", "cylinder", "cone", "box", "torus", "lathe"}
+DIMENSION_KEYS = {"radius", "height", "width", "depth", "tube"}
+HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _validate_planned_objects(raw_objects: list) -> list:
+    """将不可信的 LLM 规格收敛为前端可以安全渲染的对象。"""
+    if not isinstance(raw_objects, list):
+        return []
+    objects, names = [], set()
+    for index, raw in enumerate(raw_objects[:40]):
+        if not isinstance(raw, dict) or raw.get("type") not in ALLOWED_SHAPES:
+            continue
+        position = raw.get("position")
+        if not isinstance(position, list) or len(position) != 3 or not all(isinstance(v, (int, float)) for v in position):
+            continue
+        name = re.sub(r"[^a-zA-Z0-9_-]", "_", str(raw.get("name", f"part_{index}")))[:48] or f"part_{index}"
+        if name in names:
+            name = f"{name}_{index}"
+        names.add(name)
+        obj = {
+            "name": name,
+            "type": raw["type"],
+            "position": [round(max(-5, min(5, float(v))), 3) for v in position],
+            "color": raw.get("color") if isinstance(raw.get("color"), str) and HEX_COLOR.match(raw["color"]) else "#8AA4C8",
+        }
+        for key in DIMENSION_KEYS:
+            value = raw.get(key)
+            if isinstance(value, (int, float)):
+                obj[key] = round(max(0.01, min(5, float(value))), 3)
+        scale = raw.get("scale")
+        if isinstance(scale, list) and len(scale) == 3 and all(isinstance(v, (int, float)) for v in scale):
+            obj["scale"] = [round(max(0.05, min(5, float(v))), 3) for v in scale]
+        rotation = raw.get("rotation")
+        if isinstance(rotation, list) and len(rotation) == 3 and all(isinstance(v, (int, float)) for v in rotation):
+            obj["rotation"] = [round(float(v), 3) for v in rotation]
+        objects.append(obj)
+    return objects if len(objects) >= 2 else []
+
+
+def _structured_template_objects(obj_type: str, primary_color: str | None) -> list:
+    color = primary_color if isinstance(primary_color, str) and HEX_COLOR.match(primary_color) else "#D94B4B"
+    templates = {
+        "vehicle": [
+            ("chassis", "box", [0, 0.35, 0], {"width": 1.9, "height": 0.35, "depth": 0.9}, color),
+            ("cabin", "box", [-0.15, 0.72, 0], {"width": 0.95, "height": 0.45, "depth": 0.78}, "#8EC5E8"),
+            ("wheel_fl", "cylinder", [0.62, 0.2, 0.52], {"radius": 0.23, "height": 0.16}, "#20242A"),
+            ("wheel_fr", "cylinder", [0.62, 0.2, -0.52], {"radius": 0.23, "height": 0.16}, "#20242A"),
+            ("wheel_rl", "cylinder", [-0.62, 0.2, 0.52], {"radius": 0.23, "height": 0.16}, "#20242A"),
+            ("wheel_rr", "cylinder", [-0.62, 0.2, -0.52], {"radius": 0.23, "height": 0.16}, "#20242A"),
+        ],
+        "building": [
+            ("foundation", "box", [0, 0.1, 0], {"width": 1.8, "height": 0.2, "depth": 1.4}, "#B8B8B8"),
+            ("house", "box", [0, 0.75, 0], {"width": 1.55, "height": 1.1, "depth": 1.2}, color),
+            ("roof", "cone", [0, 1.48, 0], {"radius": 1.18, "height": 0.65}, "#7B3F2A"),
+            ("door", "box", [0, 0.55, 0.63], {"width": 0.3, "height": 0.6, "depth": 0.05}, "#603813"),
+        ],
+        "food": [
+            ("cake_base", "cylinder", [0, 0.2, 0], {"radius": 0.72, "height": 0.4}, color),
+            ("cake_top", "cylinder", [0, 0.48, 0], {"radius": 0.62, "height": 0.2}, "#FFF2F7"),
+            ("cherry", "sphere", [0, 0.68, 0], {"radius": 0.12}, "#D62828"),
+        ],
+    }
+    result = []
+    for name, shape, position, dimensions, obj_color in templates[obj_type]:
+        obj = {"name": name, "type": shape, "position": position, "color": obj_color, **dimensions}
+        if name.startswith("wheel"):
+            obj["rotation"] = [1.571, 0, 0]
+        result.append(obj)
+    return result

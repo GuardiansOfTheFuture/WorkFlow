@@ -41,3 +41,10 @@ Thumbs.db
 # Logs
 *.log
 server.log
+# Local conversation snapshots
+backend/data/conversations.json
+backend/data/*.tmp
+
+# Scratch / process docs (本地草稿，不入库)
+preview.png
+test_openai.py
