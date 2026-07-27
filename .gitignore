@@ -48,3 +48,7 @@ backend/data/*.tmp
 # Scratch / process docs (本地草稿，不入库)
 preview.png
 test_openai.py
+
+# 大模型文件（体积过大，不入库；本地保留用于示例展示）
+frontend/public/models/*.glb
+frontend/public/models/*.zip
