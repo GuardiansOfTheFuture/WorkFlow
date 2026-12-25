@@ -1189,13 +1189,35 @@ workflow/
 
 - Python >= 3.11
 - Node.js >= 18
-- OpenAI API Key（或其他 LLM 服务）
+- LLM API Key：MiMo（推荐）或 OpenAI，二选一即可
 
 ### 启动步骤
 
-1. **后端启动**：进入 backend 目录，安装 Python 依赖（pip install -r requirements.txt），启动 FastAPI 服务（uvicorn app.main:app --reload --port 8000）
-2. **前端启动**：进入 frontend 目录，安装 Node 依赖（npm install），启动开发服务器（npm run dev）
-3. **访问应用**：浏览器打开前端地址，输入自然语言描述即可开始生成
+1. **配置环境变量**：在仓库根目录把示例文件复制为后端实际读取的 `.env`，再填入自己的 Key：
+
+   ```bash
+   cp backend/.env.example backend/.env
+   ```
+
+   编辑 `backend/.env`，至少填写 `MIMO_API_KEY`（推荐，如需改接口地址再改 `MIMO_BASE_URL`）或 `OPENAI_API_KEY`，二选一即可；`SERPAPI_KEY`、`TAVILY_API_KEY`（搜索）和 `HIGH_FIDELITY_3D_API_KEY`（腾讯混元 3D）为可选功能，不用可留空。`.env` 已被 `.gitignore` 忽略，不要把真实密钥提交到仓库。Windows 可用 `copy backend\.env.example backend\.env` 代替上面的复制命令。
+
+2. **后端启动**：进入 backend 目录，安装 Python 依赖并启动 FastAPI 服务（后端从 `backend/.env` 读取配置，请在该目录下启动）：
+
+   ```bash
+   cd backend
+   pip install -r requirements.txt
+   uvicorn app.main:app --reload --port 8000
+   ```
+
+3. **前端启动**：另开一个终端，进入 frontend 目录，安装 Node 依赖并启动开发服务器：
+
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
+
+4. **访问应用**：浏览器打开 http://localhost:5173 ，输入自然语言描述即可开始生成
 
 ### API 调用
 

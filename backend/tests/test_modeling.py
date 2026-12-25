@@ -25,7 +25,8 @@ def test_llm_geometry_is_sanitized():
         {"name": "bad", "type": "script", "position": [0, 0, 0]},
     ])
     assert len(result) == 2
-    assert result[0]["name"] == "__"
+    # "车 身" 的三个字符（含空格）逐个替换为下划线
+    assert result[0]["name"] == "___"
     assert result[0]["width"] == 5
     assert result[1]["rotation"] == [1.57, 0.0, 0.0]
 
